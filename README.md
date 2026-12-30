@@ -23,8 +23,8 @@ uv run python -m server.main
 | 项目名 | `simulcast`，以实际可用名称为准 |
 | 生产分支 | `main` |
 | Framework preset | `None` |
-| Root directory | 仓库根目录（留空） |
-| Build command | `node scripts/build-pages.mjs` |
+| Root directory | `frontend` |
+| Build command | `npm run build` |
 | Build output directory | `dist` |
 | Pages 环境变量 | `SIMULCAST_BACKEND_URL`，填写浏览器可访问的后端 HTTPS origin，如 `https://asr.example.com` |
 

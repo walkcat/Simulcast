@@ -1,0 +1,10 @@
+{
+  "name": "simulcast-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "SimulCast 静态前端（Cloudflare Pages 构建目录）",
+  "scripts": {
+    "build": "node build.mjs"
+  }
+}
