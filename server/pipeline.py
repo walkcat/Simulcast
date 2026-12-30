@@ -13,7 +13,7 @@ TARGET = {"en": "zh", "ja": "zh", "ko": "zh", "zh": "en"}
 class Session:
     """一条 WebSocket 连接 = 一个手机音频流 → utterance → 字幕事件。"""
 
-    def __init__(self, hub, asr, translator, cfg, *, language=None, profile=None, allow_cloud=True, audience=None):
+    def __init__(self, hub, asr, translator, cfg, *, language=None, profile=None, allow_cloud=True, audience=None, model=None):
         self.hub, self.asr, self.tr, self.cfg = hub, asr, translator, cfg
         from .vad import Endpoint
 
@@ -24,6 +24,7 @@ class Session:
         self.ep = Endpoint(hang_ms=hang_ms, thresh=cfg.vad_thresh, max_s=max_s)
         self.language = language
         self.allow_cloud = allow_cloud
+        self.model = model
         self.audience = audience
         self.final_tasks = set()
         self.final_lock = asyncio.Lock()
@@ -119,7 +120,8 @@ class Session:
                 src_lang = self.language or (det if det in TARGET else lang or "en")
                 tgt_lang = TARGET.get(src_lang, "zh")
                 if self.allow_cloud:
-                    tgt, engine = await self.tr.final(text, src_lang, tgt_lang)
+                    kwargs = {"model": self.model} if self.model else {}
+                    tgt, engine = await self.tr.final(text, src_lang, tgt_lang, **kwargs)
                 else:
                     tgt, engine = await self.tr.draft(text, src_lang, tgt_lang)
                 latency = round((time.perf_counter() - ended) * 1000)
@@ -130,10 +132,14 @@ class Session:
     async def _emit(self, uid, state, src, tgt, engine, src_lang=None, tgt_lang=None, latency=None):
         src_lang = src_lang or self.lang or "en"
         tgt_lang = tgt_lang or TARGET.get(src_lang, "zh")
+        model_id = "local" if engine == "local" else None
+        if engine == "cloud" and self.model:
+            model_id = self.model.id
         event = {
             "type": "subtitle", "id": uid, "state": state,
             "src": src, "tgt": tgt, "lang": f"{src_lang}->{tgt_lang}",
-            "engine": engine, "t_ms": int(time.time() * 1000), "latency_ms": latency,
+            "engine": engine, "model_id": model_id,
+            "t_ms": int(time.time() * 1000), "latency_ms": latency,
         }
         if self.audience is None:
             await self.hub.broadcast(event)

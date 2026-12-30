@@ -1,12 +1,13 @@
 import base64
 import json
-import os
 import re
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from starlette.requests import ClientDisconnect
 from typing_extensions import TypedDict
+
+from .models import choose_model, model_catalog
 
 router = APIRouter()
 
@@ -39,31 +40,6 @@ class Region(TypedDict):
     y: float
     width: float
     height: float
-
-
-def _provider_config() -> tuple[httpx.URL, str, str] | None:
-    base = os.getenv("VISION_BASE", "").strip()
-    model = os.getenv("VISION_MODEL", "").strip()
-    if not base or not model:
-        return None
-
-    try:
-        url = httpx.URL(base)
-    except (httpx.InvalidURL, ValueError):
-        return None
-    if url.scheme not in {"http", "https"} or not url.host or url.userinfo or url.fragment:
-        return None
-
-    path = url.raw_path.partition(b"?")[0].rstrip(b"/")
-    if not path.endswith(b"/chat/completions"):
-        path += b"/chat/completions"
-    if url.query:
-        path += b"?" + url.query
-    return url.copy_with(raw_path=path), os.getenv("VISION_KEY", "").strip(), model
-
-
-def vision_available() -> bool:
-    return _provider_config() is not None
 
 
 async def _read_body(request: Request) -> dict:
@@ -187,14 +163,18 @@ async def vision(request: Request) -> dict[str, list[Region]]:
         raise HTTPException(422, "target 必须为 zh 或 en。")
     image = _validate_image(data.get("image"))
 
-    config = _provider_config()
-    if config is None:
-        raise HTTPException(503, "拍照翻译服务未配置，请检查 VISION_BASE 和 VISION_MODEL。")
-    url, key, model = config
+    model_id = data.get("model_id")
+    if model_id is not None and not isinstance(model_id, str):
+        raise HTTPException(422, "model_id 必须是字符串。")
+    model = choose_model(model_catalog(), "vision", model_id)
+    if model is None:
+        if model_id is not None:
+            raise HTTPException(422, "指定的视觉模型不可用，请参考 /api/models。")
+        raise HTTPException(503, "拍照翻译服务未配置。")
     source_instruction = ("Detect the source language for each text block." if source == "auto"
                           else f"The expected source language is {LANGUAGES[source]}.")
     payload = {
-        "model": model,
+        "model": model.name,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": [
@@ -203,10 +183,9 @@ async def vision(request: Request) -> dict[str, list[Region]]:
             ]},
         ],
     }
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
     try:
         async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
-            response = await client.post(url, json=payload, headers=headers)
+            response = await client.post(model.endpoint, json=payload, headers=model.headers())
             response.raise_for_status()
     except httpx.TimeoutException:
         raise HTTPException(504, "拍照翻译服务响应超时，请重试。") from None

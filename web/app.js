@@ -11,7 +11,7 @@ const drafts = new Map();
 const recentCaptions = [];
 const cameraOptions = { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } };
 const languages = { auto: '中文 / 英文', zh: '英语', en: '简体中文', ja: '简体中文', ko: '简体中文' };
-let capabilities = {};
+const modelLabels = new Map();
 let mode = new URLSearchParams(location.search).get('view') === 'image' ? 'image' : 'audio';
 let active = null;
 let latencyTotal = 0;
@@ -37,8 +37,9 @@ function renderControls() {
     tab.tabIndex = selected ? 0 : -1;
   }
   $('source').disabled = Boolean(active);
-  for (const id of ['profile', 'input', 'camera', 'cloud', 'vision-consent']) $(id).disabled = Boolean(active);
-  capture.disabled = !backendConfigured || (active ? active.phase !== 'running' : image && (!capabilities.vision || !$('vision-consent').checked));
+  for (const id of ['profile', 'input', 'camera', 'audio-model', 'vision-model', 'vision-consent']) $(id).disabled = Boolean(active);
+  $('audio-model-hint').hidden = $('audio-model').value === 'local';
+  capture.disabled = !backendConfigured || (active ? active.phase !== 'running' : image && (!$('vision-model').value || !$('vision-consent').checked));
   capture.textContent = active ? { starting: '正在开启…', running: '停止翻译', stopping: '正在定稿…' }[active.phase] : image ? '开始画面翻译' : '开始翻译';
   renderCaptions();
 }
@@ -66,7 +67,7 @@ for (const tab of tabs) {
     next.focus();
   };
 }
-$('source').onchange = renderControls;
+$('source').onchange = $('audio-model').onchange = renderControls;
 $('vision-consent').onchange = renderControls;
 $('profile').onchange = () => {
   $('profile-hint').textContent = $('profile').value === 'fast'
@@ -175,7 +176,7 @@ async function startAudio(session) {
   if (active !== session) return;
   const websocket = socketUrl('/ws');
   websocket.search = new URLSearchParams({
-    workspace: '1', source: $('source').value, profile: $('profile').value, cloud: $('cloud').checked ? '1' : '0',
+    workspace: '1', source: $('source').value, profile: $('profile').value, model_id: $('audio-model').value,
   });
   const socket = new WebSocket(websocket);
   session.socket = socket;
@@ -287,6 +288,7 @@ async function scanFrames(session) {
     const source = $('source').value;
     const payload = await request('/api/vision', {
       image: canvas.toDataURL('image/jpeg', .78), source, target: source === 'zh' ? 'en' : 'zh',
+      model_id: $('vision-model').value,
     }, session.abort.signal);
     if (active !== session) return;
     session.lastRegions = payload.regions;
@@ -377,7 +379,7 @@ function addRecord(item) {
   const details = document.createElement('p');
   details.className = 'entry-meta';
   const engine = { local: '本地', cloud: '云端', none: '仅原文' }[item.engine];
-  details.textContent = `${item.lang.replace('->', ' → ')} · ${engine}`;
+  details.textContent = `${item.lang.replace('->', ' → ')} · ${modelLabels.get(item.model_id) ?? engine}`;
   record.append(original, translation, details);
   $('entries').append(record);
   $('entries').scrollTop = $('entries').scrollHeight;
@@ -406,7 +408,7 @@ $('text-form').onsubmit = async (event) => {
   output.hidden = false;
   output.textContent = '正在翻译…';
   try {
-    const item = await request('/api/translate', { text: $('text-input').value, source: $('source').value, cloud: $('text-cloud').checked });
+    const item = await request('/api/translate', { text: $('text-input').value, source: $('source').value, model_id: $('text-model').value });
     addRecord(item);
     output.textContent = item.tgt;
   } catch (error) {
@@ -442,15 +444,21 @@ if (!backendConfigured) {
   $('feedback').textContent = backendMissing;
   $('vision-hint').textContent = $('feedback').textContent;
   $('translate').disabled = true;
-} else fetch(backendUrl('/api/capabilities')).then((response) => {
+} else fetch(backendUrl('/api/models')).then((response) => {
   if (!response.ok) throw new Error('无法读取服务配置。');
   return response.json();
-}).then((config) => {
-  capabilities = config;
-  $('cloud-label').hidden = $('text-cloud-label').hidden = !config.cloud;
-  $('vision-hint').textContent = config.vision
-    ? '画面会按间隔发送给视觉模型，译文叠在原文字的位置。'
-    : '尚未配置视觉模型。请在后端设置 VISION_BASE、VISION_KEY 和 VISION_MODEL。';
+}).then(({ models }) => {
+  const text = models.filter((model) => model.kind === 'text');
+  const vision = models.filter((model) => model.kind === 'vision');
+  for (const model of models) modelLabels.set(model.id, model.label);
+  for (const [id, options] of [['audio-model', text], ['text-model', text], ['vision-model', vision]]) {
+    $(id).replaceChildren(...options.map((model) => new Option(model.label, model.id)));
+  }
+  $('audio-model-label').hidden = $('text-model-label').hidden = text.length < 2;
+  $('vision-model-label').hidden = !vision.length;
+  $('vision-hint').textContent = vision.length
+    ? '画面会发送给所选视觉模型，译文叠在原文字的位置。'
+    : '尚未配置视觉模型。请检查后端模型配置。';
   renderControls();
 }).catch(() => {
   $('feedback').textContent = '无法连接推理后端，请检查服务地址和浏览器访问权限。';

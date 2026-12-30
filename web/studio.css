@@ -70,7 +70,8 @@ select, .ghost { background: #232a3b; border-color: var(--line); }
 .caption.draft, .caption.previous { font-size: calc(var(--caption-size) * .78); color: #c7e0e5; }
 .controls { padding-block: 16px 8px; }
 .settings-line { gap: 8px 18px; }
-.settings-line label, .check { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); }
+.settings-line label, .check, .model-field { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); }
+.model-field select { max-width: min(45vw, 240px); }
 .check input { accent-color: var(--accent); width: 17px; height: 17px; margin: 0; flex: 0 0 auto; }
 .controls .hint { margin: 8px 0; }
 .action-row { align-items: end; }

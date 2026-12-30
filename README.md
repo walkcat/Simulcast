@@ -76,7 +76,40 @@ $env:CLOUD_MT_BASE="https://api.openai.com/v1"
 $env:CLOUD_MT_KEY="sk-..."
 $env:CLOUD_MT_MODEL="gpt-4o-mini"
 ```
-配置后，可在声音翻译中勾选允许发送识别文本，由本地生成草稿、云端生成定稿。文字翻译也可单独选择云端。云端请求失败时回退 Argos。
+配置后，可在声音翻译中选择云端定稿模型，由本地生成草稿、云端生成定稿。文字翻译也可单独选模型。云端请求失败时回退 Argos。
+
+## 自定义模型与 API
+
+在 Python 后端配置多个 OpenAI 兼容 Chat Completions 模型后重启服务。`text` 模型用于手动文字翻译和语音定稿，`vision` 模型用于画面文字，需要支持图片输入。语音识别使用 `ASR_MODEL` 指定的本地 faster-whisper 模型，远程文本模型接收识别文本。
+
+```powershell
+$env:MY_MODEL_KEY = "填写供应商密钥"
+$env:SIMULCAST_MODELS_JSON = @'
+[
+  {"id":"my-text","label":"我的文本模型","kind":"text","base_url":"https://provider.example/v1","model":"供应商文本模型名","key_env":"MY_MODEL_KEY"},
+  {"id":"my-vision","label":"我的视觉模型","kind":"vision","base_url":"https://provider.example/v1","model":"供应商视觉模型名","key_env":"MY_MODEL_KEY"}
+]
+'@
+uv run python -m server.main
+```
+
+`id` 由小写字母、数字、连字符或下划线组成，长度为 1–48 个字符，第一个字符为字母或数字。`local` 和 `default-` 前缀保留。无需鉴权的兼容服务可省略 `key_env`。旧 `CLOUD_MT_*` 和 `VISION_*` 配置仍受支持。Pages 只读取公开的模型名称和能力，模型地址和密钥设置在后端。
+
+| 接口 | 用法 |
+|---|---|
+| `GET /api/models` | 获取已配置模型的 `id`、`label`、`kind` |
+| `POST /api/translate` | JSON 传入 `text`、可选的 `source` 与 `model_id`，`local` 代表本地 Argos |
+| `POST /api/vision` | JSON 传入 JPEG data URL `image`、`source`、`target` 及可选的视觉 `model_id` |
+| `WS /ws?workspace=1&model_id=my-text` | 发送 16 kHz 单声道 PCM16，接收 `subtitle` 事件。发送文本 `finish` 收取最后一段定稿 |
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/api/models
+Invoke-RestMethod http://127.0.0.1:8000/api/translate -Method Post -ContentType 'application/json' -Body (@{
+  text = 'Good morning.'; source = 'en'; model_id = 'my-text'
+} | ConvertTo-Json)
+```
+
+远程文本请求出错时回退到 Argos。文字翻译响应和声音定稿包含实际使用的 `engine` 与 `model_id`。视觉接口返回 `regions`，内含每块文字、译文和归一化坐标。未知模型 ID 或模型类型不匹配返回 HTTP 422，WebSocket 则返回 `error` 事件。
 
 ## 基准与自测
 

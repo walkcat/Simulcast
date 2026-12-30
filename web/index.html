@@ -55,9 +55,11 @@
               <label class="check camera-option"><input id="camera" type="checkbox">摄像预览</label>
             </div>
             <p id="profile-hint" class="hint">停顿约 0.4 秒提交，连续说话约 2.5 秒切段。</p>
-            <label class="check" id="cloud-label" hidden><input id="cloud" type="checkbox">允许将识别文本发送给已配置的云端翻译模型</label>
+            <label class="model-field" id="audio-model-label" hidden>定稿模型<select id="audio-model"><option value="local">本地 Argos</option></select></label>
+            <p id="audio-model-hint" class="hint" hidden>选择远程模型后，识别文本会发送给该模型翻译。</p>
           </div>
           <div class="controls" id="image-controls" hidden>
+            <label class="model-field" id="vision-model-label" hidden>视觉模型<select id="vision-model"></select></label>
             <p class="hint" id="vision-hint">正在检查视觉模型配置。</p>
             <label class="check"><input id="vision-consent" type="checkbox">同意在运行时将摄像画面发送给已配置的视觉模型</label>
           </div>
@@ -87,7 +89,7 @@
         <div class="section-header"><h2 id="text-title">文字翻译</h2></div>
         <form id="text-form">
           <textarea id="text-input" required maxlength="3000" aria-label="待翻译文字" placeholder="输入要翻译的原文"></textarea>
-          <div class="text-actions"><label class="check" id="text-cloud-label" hidden><input id="text-cloud" type="checkbox">使用云端翻译</label><button class="ghost" id="translate" type="submit">翻译文字</button></div>
+          <div class="text-actions"><label class="model-field" id="text-model-label" hidden>翻译模型<select id="text-model"><option value="local">本地 Argos</option></select></label><button class="ghost" id="translate" type="submit">翻译文字</button></div>
           <p id="text-result" role="status" hidden></p>
         </form>
       </section>

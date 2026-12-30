@@ -5,6 +5,8 @@ import time
 
 import httpx
 
+from .models import Model, choose_model, model_catalog
+
 # argos 默认用 stanza 分句，但 stanza 的旧 checkpoint 在 torch 2.16 上 load 失败
 # （weights_only 默认值变更）。我们每条字幕都是短句，直接用 MiniSBD 更稳也更快。
 os.environ.setdefault("ARGOS_STANZA_AVAILABLE", "false")
@@ -53,35 +55,33 @@ class LocalMT:
 
 
 class CloudMT:
-    def __init__(self, base: str, key: str, model: str):
-        self.base = base.rstrip("/")
-        self.key = key
+    def __init__(self, model: Model):
         self.model = model
 
     async def translate(self, text: str, src: str, tgt: str) -> str:
         payload = {
-            "model": self.model,
-            "temperature": 0,
+            "model": self.model.name,
             "messages": [
                 {"role": "system", "content": SYS.format(src=src, tgt=tgt)},
                 {"role": "user", "content": text},
             ],
         }
         async with httpx.AsyncClient(timeout=8) as c:
-            r = await c.post(f"{self.base}/chat/completions", json=payload,
-                             headers={"Authorization": f"Bearer {self.key}"})
+            r = await c.post(self.model.endpoint, json=payload, headers=self.model.headers())
             r.raise_for_status()
-            return r.json()["choices"][0]["message"]["content"].strip()
+            text = r.json()["choices"][0]["message"]["content"].strip()
+            if not text:
+                raise ValueError("模型返回了空译文")
+            return text
 
 
 class Translator:
     """本地出草稿（毫秒级），云端出定稿（质量高），云端挂了自动熔断 30s 只用本地。"""
 
-    def __init__(self, cfg):
+    def __init__(self):
         self.local = LocalMT()
-        self.cloud = CloudMT(cfg.cloud_base, cfg.cloud_key, cfg.cloud_model) \
-            if cfg.cloud_base and cfg.cloud_key else None
-        self.dead_until = 0.0
+        self.default_model = choose_model(model_catalog(), "text")
+        self.dead_until: dict[str, float] = {}
 
     def prewarm(self, pair=("en", "zh")):
         self.local.prewarm(pair)
@@ -92,13 +92,11 @@ class Translator:
         except Exception:
             return text, "none"
 
-    async def final(self, text: str, src: str, tgt: str, *, allow_cloud: bool = True):
-        if allow_cloud and self.cloud and time.monotonic() > self.dead_until:
+    async def final(self, text: str, src: str, tgt: str, *, allow_cloud: bool = True, model: Model | None = None):
+        selected = model or self.default_model
+        if allow_cloud and selected and time.monotonic() > self.dead_until.get(selected.id, 0.0):
             try:
-                return await self.cloud.translate(text, src, tgt), "cloud"
-            except Exception:
-                self.dead_until = time.monotonic() + 30
-        try:
-            return await asyncio.to_thread(self.local.translate, text, src, tgt), "local"
-        except Exception:
-            return text, "none"
+                return await CloudMT(selected).translate(text, src, tgt), "cloud"
+            except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError, AttributeError):
+                self.dead_until[selected.id] = time.monotonic() + 30
+        return await self.draft(text, src, tgt)

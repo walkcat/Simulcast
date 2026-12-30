@@ -13,16 +13,18 @@ from pydantic import BaseModel, Field
 
 from .asr import Asr
 from .config import Config
+from .models import choose_model, model_catalog
 from .mt import Translator
 from .pipeline import TARGET, Session
 from .store import Hub
-from .vision import router as vision_router, vision_available
+from .vision import router as vision_router
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 CERTS = ROOT / "certs"
 
 cfg = Config()
+model_catalog()
 app = FastAPI()
 pages_origins = [
     origin for value in os.getenv("SIMULCAST_WEB_ORIGINS", "").split(",")
@@ -54,7 +56,7 @@ def get_asr():
 def get_tr():
     global _tr
     if _tr is None:
-        _tr = Translator(cfg)
+        _tr = Translator()
     return _tr
 
 
@@ -80,11 +82,22 @@ class TextRequest(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
     source: str = "auto"
     cloud: bool = False
+    model_id: str | None = Field(default=None, max_length=48)
 
 
 @app.get("/api/capabilities")
 async def capabilities():
-    return {"cloud": bool(cfg.cloud_base and cfg.cloud_key), "vision": vision_available()}
+    models = model_catalog()
+    return {"cloud": bool(choose_model(models, "text")), "vision": bool(choose_model(models, "vision"))}
+
+
+@app.get("/api/models")
+async def models():
+    catalog = model_catalog()
+    return {"models": [
+        {"id": "local", "label": "本地 Argos", "kind": "text"},
+        *[model.public() for model in catalog.values()],
+    ]}
 
 
 @app.post("/api/translate")
@@ -100,10 +113,16 @@ async def translate(request: TextRequest):
                 source = language
                 break
     target = TARGET[source]
-    translated, engine = await get_tr().final(text, source, target, allow_cloud=request.cloud)
+    model_id = request.model_id
+    allow_cloud = model_id != "local" if model_id is not None else request.cloud
+    selected = choose_model(model_catalog(), "text", model_id) if allow_cloud else None
+    if allow_cloud and model_id is not None and selected is None:
+        raise HTTPException(422, "指定的文本模型不可用，请参考 /api/models。")
+    translated, engine = await get_tr().final(text, source, target, allow_cloud=allow_cloud, model=selected)
     if engine == "none":
         raise HTTPException(503, "当前语言对翻译不可用。请检查本地语言包或云端翻译配置。")
-    return {"src": text, "tgt": translated, "lang": f"{source}->{target}", "engine": engine}
+    used_model = selected.id if engine == "cloud" and selected else "local"
+    return {"src": text, "tgt": translated, "lang": f"{source}->{target}", "engine": engine, "model_id": used_model}
 
 
 @app.websocket("/ws")
@@ -117,6 +136,13 @@ async def ws_endpoint(ws: WebSocket):
     query = ws.query_params
     monitor = query.get("monitor") == "1"
     workspace = query.get("workspace") == "1"
+    model_id = query.get("model_id")
+    allow_cloud = model_id != "local" if model_id is not None else not workspace or query.get("cloud") == "1"
+    selected = choose_model(model_catalog(), "text", model_id) if allow_cloud and not monitor else None
+    if model_id is not None and allow_cloud and not monitor and selected is None:
+        await ws.send_json({"type": "error", "message": "指定的文本模型不可用，请参考 /api/models。"})
+        await ws.close(code=1008)
+        return
     if monitor:
         hub.monitors.add(ws)
     elif not workspace:
@@ -143,8 +169,9 @@ async def ws_endpoint(ws: WebSocket):
                         Session, hub, asr, get_tr(), cfg,
                         language=language if language in TARGET else None,
                         profile=query.get("profile"),
-                        allow_cloud=not workspace or query.get("cloud") == "1",
+                        allow_cloud=allow_cloud,
                         audience=ws if workspace else None,
+                        model=selected,
                     )
                 await session.on_audio(msg["bytes"])
     except WebSocketDisconnect:

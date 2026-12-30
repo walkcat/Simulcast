@@ -12,7 +12,3 @@ class Config:
     hang_ms: int = int(os.getenv("HANG_MS", "480"))        # 远场拾音，句末静音放宽
     vad_thresh: float = float(os.getenv("VAD_THRESH", "0.5"))
     max_window_s: float = float(os.getenv("MAX_WINDOW_S", "8.0"))  # 窗口小于句长会截断，WER 飙到 40%
-    # 云端 MT（OpenAI 兼容接口）；留空则纯本地
-    cloud_base: str = os.getenv("CLOUD_MT_BASE", "")
-    cloud_key: str = os.getenv("CLOUD_MT_KEY", "")
-    cloud_model: str = os.getenv("CLOUD_MT_MODEL", "gpt-4o-mini")

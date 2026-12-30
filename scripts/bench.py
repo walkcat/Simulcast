@@ -69,13 +69,13 @@ def wer(ref: str, hyp: str) -> float:
 async def run(args, cfg: Config):
     model = args.model or cfg.asr_model
     asr = Asr(model, "cpu", "int8")
-    tr = Translator(cfg)
+    tr = Translator()
     await asyncio.to_thread(tr.prewarm)      # 先预热翻译模型，别把冷启动算进第一句
     hub = CollectHub()
     sess = Session(hub, asr, tr, cfg)
     pcm = load_wav(args.wav)
     print(f"音频 {len(pcm) / SR:.1f}s | 模型 {model} | 句末静音 {cfg.hang_ms}ms | 云端MT "
-          f"{'开' if tr.cloud else '关'}")
+          f"{'开' if tr.default_model else '关'}")
 
     starts: dict[str, float] = {}
     ends: dict[str, float] = {}          # VAD 判停时刻（含 hang_ms 静音）
