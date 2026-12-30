@@ -342,8 +342,11 @@ async function startLocalAudio(session) {
         stop(session, '处理速度低于采集速度', '可以切换到 Whisper tiny 后重新开始。');
         return;
       }
-      const transcription = session.asrWork.then(() => {
-        if (active === session) return localAsr.transcribe(samples, source === 'auto' ? undefined : source);
+      const transcription = session.asrWork.then(async () => {
+        if (active !== session) return;
+        session.asrBusy = true;
+        try { return await localAsr.transcribe(samples, source === 'auto' ? undefined : source); }
+        finally { session.asrBusy = false; }
       });
       session.asrWork = transcription.catch(() => {});
       if (state === 'draft') {
@@ -425,7 +428,7 @@ function stop(session, label, message = '') {
   if (active !== session) return;
   active = null;
   session.abort.abort();
-  if (session.loadingModel) localAsr.dispose();
+  if (session.loadingModel || session.asrBusy) localAsr.dispose();
   if (session.local) for (const id of drafts.keys()) channel?.postMessage({ type: 'clear-draft', id });
   clearTimeout(session.finishTimer);
   clearTimeout(session.visionTimer);

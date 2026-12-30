@@ -197,7 +197,7 @@ export class AsrWorker {
   async load(settings, onProgress) {
     const key = `${settings.model}|${settings.device}|${settings.mirror}`;
     if (this.ready && this.key === key) return this.info;
-    if (this.loadingKey === key && this.loading) return this.loading;
+    if (this.worker && this.loadingKey === key && this.loading) return this.loading;
     this.loadingKey = key;
     const loading = this.open(key, settings, onProgress);
     this.loading = loading;
@@ -211,7 +211,11 @@ export class AsrWorker {
     const worker = new Worker(this.url, { type: "module" });
     this.worker = worker;
     worker.onmessage = ({ data }) => {
-      if (data.type === "progress") onProgress?.(data);
+      if (this.worker !== worker) return;
+      if (data.type === "progress") {
+        resetTimeout();
+        onProgress?.(data);
+      }
       else if (data.type === "ready") {
         clearTimeout(this.loadTimeout);
         this.ready = true;
@@ -231,12 +235,17 @@ export class AsrWorker {
       }
     };
     const fail = (message) => {
+      if (this.worker !== worker) return;
       for (const job of this.pending.values()) job.reject(new Error(message));
       this.pending.clear();
       this.dispose();
     };
     worker.onerror = (event) => fail(event.message || "本地模型加载失败。");
-    this.loadTimeout = setTimeout(() => fail("模型下载或初始化超时，请检查网络或切换模型来源。"), 300000);
+    const resetTimeout = () => {
+      clearTimeout(this.loadTimeout);
+      this.loadTimeout = setTimeout(() => fail("模型下载或初始化超时，请检查网络或切换模型来源。"), 120000);
+    };
+    resetTimeout();
     return new Promise((resolve, reject) => {
       this.pending.set("load", { resolve: () => resolve(this.info), reject });
       worker.postMessage({ type: "load", id: "load", model: settings.model, device: settings.device, mirror: settings.mirror });
