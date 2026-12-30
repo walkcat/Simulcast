@@ -31,6 +31,8 @@ const copies = [
   [join(web, 'subs.html'), join(dist, 'subs/index.html')],
   [join(web, 'app.js'), join(dist, 'static/app.js')],
   [join(web, 'backend.js'), join(dist, 'static/backend.js')],
+  [join(web, 'local.js'), join(dist, 'static/local.js')],
+  [join(web, 'local-asr-worker.js'), join(dist, 'static/local-asr-worker.js')],
   [join(web, 'studio.css'), join(dist, 'static/studio.css')],
 ];
 await Promise.all(copies.map(([from, to]) => copyFile(from, to)));

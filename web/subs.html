@@ -16,25 +16,54 @@
 <div id="subs"></div>
 <script type="module">
 import { backendConfigured, socketUrl } from '/static/backend.js';
+import { loadSettings } from '/static/local.js';
 const box = document.getElementById('subs'), rows = new Map();
-if (!backendConfigured) box.textContent = '尚未配置推理后端。';
-else {
-  const ws = new WebSocket(socketUrl('/ws?monitor=1'));
-  ws.onerror = () => { if (!rows.size) box.textContent = '无法连接字幕服务。'; };
-  ws.onmessage = e => {
-    const m = JSON.parse(e.data); if (m.type !== 'subtitle') return;
-    let el = rows.get(m.id);
-    if (!el) {
-      el = document.createElement('div');
-      el.innerHTML = '<div class="src"></div><div class="tgt"></div>';
-      box.appendChild(el); rows.set(m.id, el);
-      while (rows.size > 30) { const [k, v] = rows.entries().next().value; v.remove(); rows.delete(k); }
+const waiting = '等待工作台发送字幕…';
+box.textContent = waiting;
+function receive(message) {
+  if (message.type === 'clear-draft') {
+    rows.get(message.id)?.remove();
+    rows.delete(message.id);
+    if (!rows.size) box.textContent = waiting;
+    return;
+  }
+  if (message.type !== 'subtitle') return;
+  let el = rows.get(message.id);
+  if (!el) {
+    if (!rows.size) box.replaceChildren();
+    el = document.createElement('div');
+    el.innerHTML = '<div class="src"></div><div class="tgt"></div>';
+    box.appendChild(el);
+    rows.set(message.id, el);
+    while (rows.size > 30) {
+      const [key, node] = rows.entries().next().value;
+      node.remove();
+      rows.delete(key);
     }
-    el.className = 'row ' + m.state;
-    el.querySelector('.src').textContent = m.src;
-    el.querySelector('.tgt').textContent = m.tgt;
-  };
+  }
+  el.className = message.state === 'draft' ? 'row draft' : 'row';
+  el.querySelector('.src').textContent = message.engine === 'none' ? '' : message.src;
+  el.querySelector('.tgt').textContent = message.tgt;
 }
+if (typeof BroadcastChannel === 'function') {
+  const channel = new BroadcastChannel('simulcast-subtitles');
+  window.addEventListener('pagehide', (event) => { if (!event.persisted) channel.close(); });
+  channel.onmessage = (event) => receive(event.data);
+}
+let socket;
+function syncSocket() {
+  if (backendConfigured && loadSettings().engine !== 'browser') {
+    if (socket) return;
+    socket = new WebSocket(socketUrl('/ws?monitor=1'));
+    socket.onerror = () => { if (!rows.size) box.textContent = '无法连接字幕服务。'; };
+    socket.onmessage = (event) => receive(JSON.parse(event.data));
+  } else if (socket) {
+    socket.close();
+    socket = null;
+  }
+}
+window.addEventListener('storage', syncSocket);
+syncSocket();
 </script>
 </body>
 </html>

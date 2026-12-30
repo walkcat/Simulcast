@@ -11,7 +11,7 @@
   <header class="topbar">
     <div class="shell top-inner">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">≈</span>SimulCast</a>
-      <nav aria-label="工作区"><a href="#settings">字幕设置</a><a href="#history">翻译记录</a></nav>
+      <nav aria-label="工作区"><a href="#engine-settings">推理设置</a><a href="#settings">字幕设置</a><a href="#history">翻译记录</a></nav>
     </div>
   </header>
   <main class="shell">
@@ -83,7 +83,26 @@
           <label for="size">字幕字号 <output id="size-value">30</output> px</label>
           <input type="range" id="size" min="18" max="50" value="30">
         </div>
-        <details><summary>本次声音翻译耗时</summary><p id="metrics" class="hint">收到定稿后显示 VAD 切段到译文到达后端的耗时。</p></details>
+        <details><summary>本次声音翻译耗时</summary><p id="metrics" class="hint">收到定稿后显示 VAD 切段到译文返回的耗时。</p></details>
+      </section>
+      <section class="panel" id="engine-settings">
+        <div class="section-header"><h2>推理设置</h2></div>
+        <form id="engine-form">
+          <div class="engine-fields">
+            <label>运行方式<select id="engine"><option value="browser">浏览器</option><option value="backend">Python 后端</option></select></label>
+            <label>语音模型<select id="asr-model"></select></label>
+            <label>推理设备<select id="asr-device"><option value="auto">自动（WebGPU / WASM）</option><option value="wasm">WASM（CPU）</option></select></label>
+            <label class="check"><input id="asr-mirror" type="checkbox">通过 HF Mirror 下载权重</label>
+            <label>模型服务<select id="provider"></select></label>
+            <label>HTTPS 接口地址<input id="api-base" type="url" placeholder="https://api.example.com/v1"></label>
+            <label>文本模型<input id="api-model" type="text" autocomplete="off"></label>
+            <label>视觉模型（可选）<input id="api-vision" type="text" autocomplete="off"></label>
+            <label>API Key<input id="api-key" type="password" autocomplete="off" spellcheck="false"></label>
+          </div>
+          <p class="hint">浏览器在设备上识别音频，识别文本和手动输入的文字发往所选模型服务。画面翻译开启后会发送摄像画面。API Key 保存在此浏览器，本站点脚本可读取，请在自己的设备使用。</p>
+          <div class="text-actions"><button class="ghost" type="submit">保存设置</button><button class="ghost" id="test-api" type="button">测试已保存的连接</button></div>
+          <p id="engine-feedback" class="hint" role="status"></p>
+        </form>
       </section>
       <section class="panel" aria-labelledby="text-title">
         <div class="section-header"><h2 id="text-title">文字翻译</h2></div>

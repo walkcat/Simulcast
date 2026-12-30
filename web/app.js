@@ -1,10 +1,15 @@
 import { backendConfigured, backendUrl, socketUrl } from './backend.js';
 
+import {
+  ASR_MODELS, PROVIDERS, AsrWorker, Segmenter, loadSettings, saveSettings,
+  hasMt, detectSource, targetFor, translateText, translateImage, testMt,
+} from './local.js';
+
 const $ = (id) => document.getElementById(id);
 const video = $('video');
 const stage = $('stage');
 const capture = $('capture');
-const backendMissing = '尚未配置推理后端。请设置 Pages 的 SIMULCAST_BACKEND_URL 后重新部署。';
+const configureMt = '请在推理设置填写并保存接口地址、文本模型和 API Key。';
 const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
 const history = [];
 const drafts = new Map();
@@ -17,6 +22,57 @@ let active = null;
 let latencyTotal = 0;
 let latencyCount = 0;
 let latencyLast = 0;
+let settings = loadSettings();
+let backendModels = { text: 0, vision: 0 };
+let backendError = '';
+let translatingText = false;
+const localAsr = new AsrWorker();
+const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('simulcast-subtitles') : null;
+const browserMode = () => !backendConfigured || (settings.engine || 'backend') === 'browser';
+
+$('engine').querySelector('[value="backend"]').disabled = !backendConfigured;
+$('engine').value = browserMode() ? 'browser' : 'backend';
+$('asr-model').replaceChildren(...ASR_MODELS.map(({ id, label }) => new Option(label, id)));
+$('asr-model').value = settings.model;
+$('asr-device').value = settings.device;
+$('asr-mirror').checked = settings.mirror;
+$('provider').replaceChildren(...PROVIDERS.map(({ id, label }) => new Option(label, id)));
+$('provider').value = settings.provider;
+$('api-base').value = settings.mt.base;
+$('api-model').value = settings.mt.model;
+$('api-vision').value = settings.vision.model;
+$('api-key').value = settings.mt.key;
+$('provider').onchange = () => {
+  const provider = PROVIDERS.find(({ id }) => id === $('provider').value);
+  $('api-base').value = provider.base;
+  $('api-model').value = provider.model;
+  $('api-vision').value = provider.vision;
+  $('api-key').value = '';
+};
+$('engine-form').onsubmit = (event) => {
+  event.preventDefault();
+  try {
+    settings = saveSettings({
+      engine: $('engine').value, provider: $('provider').value, model: $('asr-model').value,
+      device: $('asr-device').value, mirror: $('asr-mirror').checked,
+      mt: { base: $('api-base').value.trim(), model: $('api-model').value.trim(), key: $('api-key').value.trim() },
+      vision: { model: $('api-vision').value.trim() },
+    });
+    $('engine-feedback').textContent = '已保存。';
+    $('feedback').textContent = '';
+    renderControls();
+  } catch {
+    $('engine-feedback').textContent = '浏览器无法保存设置。';
+  }
+};
+$('test-api').onclick = async () => {
+  if (!hasMt(settings)) { $('engine-feedback').textContent = configureMt; return; }
+  $('test-api').disabled = true;
+  $('engine-feedback').textContent = '正在测试…';
+  try { $('engine-feedback').textContent = `连接成功 · ${await testMt(settings)}`; }
+  catch (error) { $('engine-feedback').textContent = error.message; }
+  finally { $('test-api').disabled = false; }
+};
 
 function status(text, live = false) {
   $('status-text').textContent = text;
@@ -38,9 +94,22 @@ function renderControls() {
   }
   $('source').disabled = Boolean(active);
   for (const id of ['profile', 'input', 'camera', 'audio-model', 'vision-model', 'vision-consent']) $(id).disabled = Boolean(active);
-  $('audio-model-hint').hidden = $('audio-model').value === 'local';
-  capture.disabled = !backendConfigured || (active ? active.phase !== 'running' : image && (!$('vision-model').value || !$('vision-consent').checked));
-  capture.textContent = active ? { starting: '正在开启…', running: '停止翻译', stopping: '正在定稿…' }[active.phase] : image ? '开始画面翻译' : '开始翻译';
+  const local = browserMode();
+  $('audio-model-label').hidden = $('text-model-label').hidden = local || backendModels.text < 2;
+  $('vision-model-label').hidden = local || !backendModels.vision;
+  $('audio-model-hint').hidden = local || $('audio-model').value === 'local';
+  $('vision-hint').textContent = local
+    ? (settings.vision.model ? `当前视觉模型 · ${settings.vision.model}` : '请在推理设置填写视觉模型。')
+    : (backendModels.vision ? '画面会发送给所选视觉模型，译文叠在原文字的位置。' : '尚未配置后端视觉模型。');
+  $('translate').disabled = translatingText || (local ? !hasMt(settings) : Boolean(backendError));
+  if (!active && !$('feedback').textContent) {
+    $('feedback').textContent = local ? (!hasMt(settings) ? configureMt : !AsrWorker.supported && !image ? '此浏览器不支持本地语音识别。' : '') : backendError;
+  }
+  for (const field of $('engine-form').querySelectorAll('input, select, button[type="submit"]')) field.disabled = Boolean(active);
+  capture.disabled = active ? active.phase === 'stopping'
+    : (local ? !hasMt(settings) || (!image && !AsrWorker.supported) : Boolean(backendError))
+      || (image && (!(local ? settings.vision.model : $('vision-model').value) || !$('vision-consent').checked));
+  capture.textContent = active ? { starting: '取消开启', running: '停止翻译', stopping: '正在定稿…' }[active.phase] : image ? '开始画面翻译' : '开始翻译';
   renderCaptions();
 }
 
@@ -52,7 +121,7 @@ function switchMode(next) {
   if (mode === 'image') url.searchParams.set('view', 'image');
   else url.searchParams.delete('view');
   window.history.replaceState(null, '', url);
-  $('feedback').textContent = backendConfigured ? '' : backendMissing;
+  $('feedback').textContent = '';
   status('等待开启');
   renderControls();
 }
@@ -72,7 +141,7 @@ $('vision-consent').onchange = renderControls;
 $('profile').onchange = () => {
   $('profile-hint').textContent = $('profile').value === 'fast'
     ? '停顿约 0.4 秒提交，连续说话约 2.5 秒切段。'
-    : '停顿约 0.75 秒提交，连续说话按后端配置的最大窗口切段。';
+    : '停顿约 0.75 秒提交，连续说话按引擎的最大窗口切段。';
 };
 for (const id of ['show-source', 'show-previous']) $(id).onchange = renderCaptions;
 $('size').oninput = () => {
@@ -84,7 +153,17 @@ $('size').oninput = () => {
 capture.onclick = async () => {
   if (active) {
     const session = active;
-    if (session.mode === 'audio' && session.socket?.readyState === WebSocket.OPEN) {
+    if (session.phase === 'starting') {
+      stop(session, '已取消');
+    } else if (session.segmenter) {
+      session.phase = 'stopping';
+      cleanupMedia(session);
+      status('正在处理最后一段');
+      renderControls();
+      session.segmenter.flush();
+      await session.finalWork;
+      stop(session, '已停止', session.translationError || '');
+    } else if (session.mode === 'audio' && session.socket?.readyState === WebSocket.OPEN) {
       session.phase = 'stopping';
       cleanupMedia(session);
       status('正在处理最后一段');
@@ -95,7 +174,7 @@ capture.onclick = async () => {
     return;
   }
 
-  const session = { mode, phase: 'starting', streams: [], abort: new AbortController() };
+  const session = { mode, local: browserMode(), settings, phase: 'starting', streams: [], abort: new AbortController() };
   active = session;
   drafts.clear();
   if (mode === 'audio') recentCaptions.length = 0;
@@ -174,6 +253,13 @@ async function startAudio(session) {
   }
   await resume;
   if (active !== session) return;
+  if (session.local) await startLocalAudio(session);
+  else await connectAudioSocket(session);
+  if (active !== session) return;
+  connectAudioInput(session, context, stream);
+}
+
+async function connectAudioSocket(session) {
   const websocket = socketUrl('/ws');
   websocket.search = new URLSearchParams({
     workspace: '1', source: $('source').value, profile: $('profile').value, model_id: $('audio-model').value,
@@ -193,7 +279,10 @@ async function startAudio(session) {
     socket.addEventListener('open', () => { clearTimeout(timeout); resolve(); }, { once: true });
     socket.addEventListener('close', () => { clearTimeout(timeout); reject(new Error('连接翻译服务失败。')); }, { once: true });
   });
-  if (active !== session) return;
+}
+
+function connectAudioInput(session, context, stream) {
+  const { socket, segmenter } = session;
   const audioSource = context.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
   const processor = context.createScriptProcessor(2048, 1, 1);
   const mute = context.createGain();
@@ -203,9 +292,9 @@ async function startAudio(session) {
   session.mute = mute;
   const resample = makeResampler(context.sampleRate);
   processor.onaudioprocess = (event) => {
-    if (session.phase !== 'running' || socket.readyState !== WebSocket.OPEN) return;
+    if (session.phase !== 'running' || (socket && socket.readyState !== WebSocket.OPEN)) return;
     const samples = event.inputBuffer.getChannelData(0);
-    if (socket.bufferedAmount > 16000 * 2 * 4) {
+    if (socket && socket.bufferedAmount > 16000 * 2 * 4) {
       stop(session, '音频连接过慢', '缓冲已超过 4 秒，请重新开始。');
       return;
     }
@@ -213,11 +302,89 @@ async function startAudio(session) {
     for (const sample of samples) energy += sample * sample;
     const level = Math.max(.5, Math.min(1.1, Math.sqrt(energy / samples.length) * 6));
     $('signal').style.transform = `scaleY(${level})`;
-    resample(samples, (buffer) => socket.send(buffer));
+    resample(samples, (buffer) => {
+      if (socket) socket.send(buffer);
+      else segmenter.push(Float32Array.from(new Int16Array(buffer), (sample) => sample / 32768));
+    });
   };
   audioSource.connect(processor);
   processor.connect(mute);
   mute.connect(context.destination);
+}
+
+async function startLocalAudio(session) {
+  const source = $('source').value;
+  status('正在加载语音模型');
+  session.loadingModel = true;
+  const info = await localAsr.load(session.settings, ({ status: step, progress }) => {
+    if (active !== session) return;
+    if (step === 'progress_total' && Number.isFinite(progress)) status(`正在下载语音模型 ${Math.round(progress)}%`);
+    if (step === 'fallback') status('正在切换至 WASM');
+  });
+  session.loadingModel = false;
+  if (active !== session) return;
+  $('feedback').textContent = `语音识别运行在 ${info.device === 'webgpu' ? 'WebGPU' : 'WASM'}。`;
+  const fast = $('profile').value === 'fast';
+  session.finalWork = Promise.resolve();
+  session.pendingFinals = 0;
+  session.asrWork = Promise.resolve();
+  let id;
+  let draftInFlight = false;
+  session.segmenter = new Segmenter({
+    hangMs: fast ? 400 : 760, maxS: fast ? 2.5 : 8,
+    onStart: () => { id = crypto.randomUUID(); },
+    onSegment: (samples, { state }) => {
+      const segmentId = id;
+      const cutAt = performance.now();
+      if (state === 'draft' && (fast || draftInFlight || session.pendingFinals)) return;
+      if (state === 'draft') draftInFlight = true;
+      else if (++session.pendingFinals > 8) {
+        stop(session, '处理速度低于采集速度', '可以切换到 Whisper tiny 后重新开始。');
+        return;
+      }
+      const transcription = session.asrWork.then(() => {
+        if (active === session) return localAsr.transcribe(samples, source === 'auto' ? undefined : source);
+      });
+      session.asrWork = transcription.catch(() => {});
+      if (state === 'draft') {
+        void transcription.then((result) => {
+          if (active === session && id === segmentId && result?.text) {
+            receiveSubtitle({ id: segmentId, state, src: result.text, tgt: result.text, engine: 'none' });
+          }
+        }).catch(() => {}).finally(() => { draftInFlight = false; });
+        return;
+      }
+      session.finalWork = session.finalWork.then(async () => {
+        const result = await transcription;
+        if (active !== session) return;
+        if (!result?.text) {
+          drafts.delete(segmentId);
+          channel?.postMessage({ type: 'clear-draft', id: segmentId });
+          renderCaptions();
+          return;
+        }
+        const lang = source === 'auto' ? detectSource(result.text) : source;
+        let item = { src: result.text, tgt: result.text, lang: `${lang}->${targetFor(lang)}`, engine: 'none' };
+        try {
+          item = await localTranslation(session.settings, result.text, lang, session.abort.signal);
+          session.translationError = '';
+          $('feedback').textContent = '';
+        } catch (error) {
+          if (active !== session) return;
+          session.translationError = error.message;
+          $('feedback').textContent = error.message;
+        }
+        if (active === session) receiveSubtitle({ ...item, id: segmentId, state: 'committed', latency_ms: Math.round(performance.now() - cutAt) });
+      }).catch((error) => stop(session, '识别失败', error.message)).finally(() => { session.pendingFinals--; });
+    },
+  });
+}
+
+async function localTranslation(config, text, source, signal) {
+  const lang = source === 'auto' ? detectSource(text) : source;
+  const target = targetFor(lang);
+  const tgt = await translateText(config, { text, source: lang, target, signal });
+  return { src: text, tgt, lang: `${lang}->${target}`, engine: 'cloud', model_id: config.mt.model };
 }
 
 function makeResampler(inputRate) {
@@ -258,6 +425,8 @@ function stop(session, label, message = '') {
   if (active !== session) return;
   active = null;
   session.abort.abort();
+  if (session.loadingModel) localAsr.dispose();
+  if (session.local) for (const id of drafts.keys()) channel?.postMessage({ type: 'clear-draft', id });
   clearTimeout(session.finishTimer);
   clearTimeout(session.visionTimer);
   if (session.socket && session.socket.readyState < WebSocket.CLOSING) session.socket.close();
@@ -286,10 +455,12 @@ async function scanFrames(session) {
     canvas.height = Math.round(video.videoHeight * scale);
     canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
     const source = $('source').value;
-    const payload = await request('/api/vision', {
-      image: canvas.toDataURL('image/jpeg', .78), source, target: source === 'zh' ? 'en' : 'zh',
-      model_id: $('vision-model').value,
-    }, session.abort.signal);
+    const dataUrl = canvas.toDataURL('image/jpeg', .78);
+    const target = source === 'zh' ? 'en' : 'zh';
+    const signal = session.abort.signal;
+    const payload = session.local
+      ? await translateImage(session.settings, { dataUrl, source, target, signal })
+      : await request('/api/vision', { image: dataUrl, source, target, model_id: $('vision-model').value }, signal);
     if (active !== session) return;
     session.lastRegions = payload.regions;
     renderRegions();
@@ -327,6 +498,7 @@ function renderRegions() {
 new ResizeObserver(renderRegions).observe(stage);
 
 function receiveSubtitle(item) {
+  if (active?.local) channel?.postMessage({ ...item, type: 'subtitle' });
   if (item.state === 'draft') {
     drafts.set(item.id, item);
     while (drafts.size > 3) drafts.delete(drafts.keys().next().value);
@@ -379,7 +551,7 @@ function addRecord(item) {
   const details = document.createElement('p');
   details.className = 'entry-meta';
   const engine = { local: '本地', cloud: '云端', none: '仅原文' }[item.engine];
-  details.textContent = `${item.lang.replace('->', ' → ')} · ${modelLabels.get(item.model_id) ?? engine}`;
+  details.textContent = `${item.lang.replace('->', ' → ')} · ${modelLabels.get(item.model_id) ?? item.model_id ?? engine}`;
   record.append(original, translation, details);
   $('entries').append(record);
   $('entries').scrollTop = $('entries').scrollHeight;
@@ -404,17 +576,23 @@ async function request(url, data, signal) {
 $('text-form').onsubmit = async (event) => {
   event.preventDefault();
   const output = $('text-result');
+  translatingText = true;
   $('translate').disabled = true;
   output.hidden = false;
   output.textContent = '正在翻译…';
   try {
-    const item = await request('/api/translate', { text: $('text-input').value, source: $('source').value, model_id: $('text-model').value });
+    const text = $('text-input').value.trim();
+    if (!text) throw new Error('请输入待翻译文字。');
+    const source = $('source').value;
+    const item = browserMode() ? await localTranslation(settings, text, source)
+      : await request('/api/translate', { text, source, model_id: $('text-model').value });
     addRecord(item);
     output.textContent = item.tgt;
   } catch (error) {
     output.textContent = error.message;
   } finally {
-    $('translate').disabled = false;
+    translatingText = false;
+    renderControls();
   }
 };
 
@@ -440,11 +618,7 @@ document.addEventListener('keydown', (event) => {
 window.addEventListener('pagehide', () => { if (active) stop(active, '已停止'); });
 
 renderControls();
-if (!backendConfigured) {
-  $('feedback').textContent = backendMissing;
-  $('vision-hint').textContent = $('feedback').textContent;
-  $('translate').disabled = true;
-} else fetch(backendUrl('/api/models')).then((response) => {
+if (backendConfigured) fetch(backendUrl('/api/models')).then((response) => {
   if (!response.ok) throw new Error('无法读取服务配置。');
   return response.json();
 }).then(({ models }) => {
@@ -454,13 +628,9 @@ if (!backendConfigured) {
   for (const [id, options] of [['audio-model', text], ['text-model', text], ['vision-model', vision]]) {
     $(id).replaceChildren(...options.map((model) => new Option(model.label, model.id)));
   }
-  $('audio-model-label').hidden = $('text-model-label').hidden = text.length < 2;
-  $('vision-model-label').hidden = !vision.length;
-  $('vision-hint').textContent = vision.length
-    ? '画面会发送给所选视觉模型，译文叠在原文字的位置。'
-    : '尚未配置视觉模型。请检查后端模型配置。';
+  backendModels = { text: text.length, vision: vision.length };
   renderControls();
 }).catch(() => {
-  $('feedback').textContent = '无法连接推理后端，请检查服务地址和浏览器访问权限。';
-  $('vision-hint').textContent = $('feedback').textContent;
+  backendError = '无法连接推理后端，请检查服务地址和浏览器访问权限。';
+  renderControls();
 });

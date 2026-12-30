@@ -1,6 +1,14 @@
 # SimulCast 实时翻译
 
-## 启动
+## 浏览器模式
+
+打开 [SimulCast](https://simulcast.pages.dev/)，在「推理设置」选择模型服务，填写 HTTPS 接口地址、文本模型和自己的 API Key，保存后点击「测试已保存的连接」。模型接口需要允许来自该网页的浏览器跨域请求。画面文字翻译还需要填写支持图片输入的视觉模型并勾选画面发送授权。
+
+声音翻译首次运行会下载 Whisper 权重和 ONNX Runtime。默认使用 tiny，优先 WebGPU，初始化失败会切换到 WASM。网络较慢时可以选择 WASM 或尝试模型镜像。麦克风可用于手机和电脑。共享系统声音由浏览器和所选共享源决定。
+
+语音识别在当前设备执行。识别文本、手动输入的文字和授权发送的摄像帧分别按功能发往所设模型服务。API Key 保存在当前浏览器的 localStorage，本站点脚本可以读取。独立字幕窗在同一浏览器、同一站点内接收声音字幕。
+
+## 本地 Python 后端启动
 
 ```powershell
 uv sync
@@ -12,7 +20,7 @@ uv run python -m server.main
 - **声音翻译**支持麦克风和可选摄像预览。支持共享音频的桌面浏览器可选择「共享系统声音」，再勾选共享标签页或屏幕的音频。采集的 PCM 发送给 SimulCast 后端，摄像预览留在浏览器本地。
 - **分段方式**的快速模式在约 400 ms 静音或连续约 2.5 s 后提交。完整句优先使用约 750 ms 静音及后端最大窗口。停止采集会提交尚未定稿的最后一段。
 - **文字翻译**沿用顶部原文语言。自动检测模式下，中文译为英文，英文、日文和韩文译为简体中文。手动指定语言可避免短文本和纯汉字日文的歧义。
-- **字幕设置与记录**支持显示原文、上一段和调整字号。声音定稿和手动文字译文保留在当前页面，可一键复制。耗时以 VAD 切段到后端产出译文计。
+- **字幕设置与记录**支持显示原文、上一段和调整字号。声音定稿和手动文字译文保留在当前页面，可一键复制。耗时以 VAD 切段到译文返回计。
 
 ## Cloudflare Pages 部署
 
@@ -26,11 +34,11 @@ uv run python -m server.main
 | Root directory | `frontend` |
 | Build command | `npm run build` |
 | Build output directory | `dist` |
-| Pages 环境变量 | `SIMULCAST_BACKEND_URL`，填写浏览器可访问的后端 HTTPS origin，如 `https://asr.example.com` |
+| Pages 环境变量 | 可选的 `SIMULCAST_BACKEND_URL`，填写浏览器可访问的后端 HTTPS origin，如 `https://asr.example.com` |
 
 保存并部署后，访问 Cloudflare 分配的 `https://<项目名>.pages.dev`。后续 push 到 `main` 会触发生产部署。若使用预览部署，按需单独配置预览环境变量和后端允许的预览域名。`pages.dev` 从国内各网络的可达性以实际测试为准。
 
-Pages 提供静态前端。运行 ASR、翻译和 WebSocket 的 Python 服务需要独立的主机或局域网设备，并提供浏览器信任的 HTTPS 证书。反向代理须支持 WebSocket 升级。后端启动前允许实际 Pages 域名，多个值用逗号分隔。
+使用可选的 Python 后端时，需要一台运行 ASR、翻译和 WebSocket 的独立主机或局域网设备，并提供浏览器信任的 HTTPS 证书。反向代理须支持 WebSocket 升级。后端启动前允许实际 Pages 域名，多个值用逗号分隔。
 
 ```powershell
 $env:SIMULCAST_WEB_ORIGINS = "https://<项目名>.pages.dev"
@@ -39,7 +47,7 @@ uv run python -m server.main
 
 部署变量会随静态网页公开，里面只填写服务地址。`VISION_KEY` 和 `CLOUD_MT_KEY` 只设置在 Python 主机。跨域允许列表控制浏览器访问，后端的网络访问机制仍由部署环境负责。个人部署可在专用网络内提供后端，使独立字幕窗和模型接口只对获准的设备开放。
 
-未设置 `SIMULCAST_BACKEND_URL` 时，Pages 仍可展示界面，并会提示配置后端。FastAPI 直接托管时自动使用当前站点的 `/api` 和 `/ws`。
+未设置 `SIMULCAST_BACKEND_URL` 时，Pages 默认使用浏览器模式。配置后默认使用 Python 后端，可在「推理设置」中切换。FastAPI 直接托管时默认使用当前站点的 `/api` 和 `/ws`。
 
 ## 画面文字翻译
 
