@@ -2,7 +2,9 @@ const STORAGE_KEY = 'simulcast.settings.v1';
 const SR = 16000;
 const FRAME = 320; // 20 ms
 
+export const CLOUD_ASR = "qwen3-asr-flash";
 export const ASR_MODELS = [
+  { id: CLOUD_ASR, label: "千问云端（免下载 · 按秒收费）" },
   { id: "onnx-community/whisper-tiny", label: "Whisper tiny" },
   { id: "onnx-community/whisper-base", label: "Whisper base" },
 ];
@@ -402,4 +404,47 @@ export class Segmenter {
     if (this.speaking) this.emit("final");
     this.reset();
   }
+}
+
+export function asrKey(settings) {
+  const dash = PROVIDERS.find(p => p.id === 'dashscope');
+  return settings.asrKey?.trim() || (settings.provider === dash.id && settings.mt.base === dash.base ? settings.mt.key.trim() : '');
+}
+
+function wavData(samples) {
+  const size = samples.length * 2;
+  const bytes = new Uint8Array(44 + size);
+  const view = new DataView(bytes.buffer);
+  const tag = (at, name) => bytes.set(new TextEncoder().encode(name), at);
+  tag(0, 'RIFF');
+  tag(8, 'WAVEfmt ');
+  tag(36, 'data');
+  for (const [at, n] of [[4, size + 36], [16, 16], [24, SR], [28, SR * 2], [40, size]]) view.setUint32(at, n, true);
+  for (const [at, n] of [[20, 1], [22, 1], [32, 2], [34, 16]]) view.setUint16(at, n, true);
+  samples.forEach((x, i) => view.setInt16(44 + i * 2, Math.max(-32768, Math.min(32767, Math.round(x * 32768))), true));
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return 'data:audio/wav;base64,' + btoa(binary);
+}
+
+export async function cloudTranscribe(settings, samples, source, signal) {
+  const key = asrKey(settings);
+  if (!key) throw new Error('请在推理设置填写百炼语音 Key。');
+  const base = PROVIDERS.find(p => p.id === 'dashscope').base;
+  const audio = { type: 'input_audio', input_audio: { data: wavData(samples) } };
+  const response = await fetch(base + '/chat/completions', {
+    method: 'POST', redirect: 'error',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+    body: JSON.stringify({ model: CLOUD_ASR, stream: false, messages: [{ role: 'user', content: [audio] }],
+      asr_options: source === 'auto' ? {} : { language: source } }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+  }).catch(error => {
+    if (signal.aborted) throw error;
+    throw new Error('百炼语音请求超时或无法连接，请检查网络。');
+  });
+  if (!response.ok) throw new Error('百炼语音 · ' + ({401:'密钥无效',403:'没有模型权限',429:'限流或额度用尽'}[response.status] || 'HTTP ' + response.status));
+  const message = (await response.json()).choices?.[0]?.message;
+  if (typeof message?.content !== 'string') throw new Error('百炼未返回有效识别结果。');
+  const language = message.annotations?.find(a => a.type === 'audio_info')?.language;
+  return { text: message.content.trim(), language: ['zh','en','ja','ko'].includes(language) ? language : undefined };
 }

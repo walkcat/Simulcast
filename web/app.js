@@ -1,7 +1,7 @@
 import { backendConfigured, backendUrl, socketUrl } from './backend.js';
 
 import {
-  ASR_MODELS, PROVIDERS, AsrWorker, Segmenter, loadSettings, saveSettings,
+  ASR_MODELS, CLOUD_ASR, asrKey, cloudTranscribe, PROVIDERS, AsrWorker, Segmenter, loadSettings, saveSettings,
   hasMt, detectSource, targetFor, translateText, translateImage, testMt,
 } from './local.js';
 
@@ -35,6 +35,14 @@ $('engine').querySelector('[value="backend"]').disabled = !backendConfigured;
 $('engine').value = browserMode() ? 'browser' : 'backend';
 $('asr-model').replaceChildren(...ASR_MODELS.map(({ id, label }) => new Option(label, id)));
 $('asr-model').value = settings.model;
+$('cloud-key').value = settings.asrKey || '';
+function showAsrFields() {
+  const cloud = $('asr-model').value === CLOUD_ASR;
+  $('cloud-key-row').hidden = !cloud;
+  for (const id of ['asr-device', 'asr-mirror']) $(id).closest('label').hidden = cloud;
+}
+$('asr-model').onchange = showAsrFields;
+showAsrFields();
 $('asr-device').value = settings.device;
 $('asr-mirror').checked = settings.mirror;
 $('provider').replaceChildren(...PROVIDERS.map(({ id, label }) => new Option(label, id)));
@@ -55,7 +63,7 @@ $('engine-form').onsubmit = (event) => {
   try {
     settings = saveSettings({
       engine: $('engine').value, provider: $('provider').value, model: $('asr-model').value,
-      device: $('asr-device').value, mirror: $('asr-mirror').checked,
+      asrKey: $('cloud-key').value.trim(), device: $('asr-device').value, mirror: $('asr-mirror').checked,
       mt: { base: $('api-base').value.trim(), model: $('api-model').value.trim(), key: $('api-key').value.trim() },
       vision: { model: $('api-vision').value.trim() },
     });
@@ -108,6 +116,10 @@ function renderControls() {
   $('source').disabled = Boolean(active);
   for (const id of ['profile', 'input', 'camera', 'audio-model', 'vision-model', 'vision-consent']) $(id).disabled = Boolean(active);
   const local = browserMode();
+  const cloud = local && !image && settings.model === CLOUD_ASR;
+  $('cloud-warning').hidden = !cloud;
+  const asrError = cloud ? (asrKey(settings) ? '' : '请在推理设置填写百炼语音 Key。')
+    : !image && !AsrWorker.supported ? '此浏览器不支持本地识别，可选择千问云端。' : '';
   $('token-usage').hidden = !local;
   $('audio-model-label').hidden = $('text-model-label').hidden = local || backendModels.text < 2;
   $('vision-model-label').hidden = local || !backendModels.vision;
@@ -117,11 +129,11 @@ function renderControls() {
     : (backendModels.vision ? '画面会发送给所选视觉模型，译文叠在原文字的位置。' : '尚未配置后端视觉模型。');
   $('translate').disabled = translatingText || (local ? !hasMt(settings) : Boolean(backendError));
   if (!active && !$('feedback').textContent) {
-    $('feedback').textContent = local ? (!hasMt(settings) ? configureMt : !AsrWorker.supported && !image ? '此浏览器不支持本地语音识别。' : '') : backendError;
+    $('feedback').textContent = local ? (!hasMt(settings) ? configureMt : asrError) : backendError;
   }
   for (const field of $('engine-form').querySelectorAll('input, select, button[type="submit"]')) field.disabled = Boolean(active);
   capture.disabled = active ? active.phase === 'stopping'
-    : (local ? !hasMt(settings) || (!image && !AsrWorker.supported) : Boolean(backendError))
+    : (local ? !hasMt(settings) || Boolean(asrError) : Boolean(backendError))
       || (image && (!(local ? settings.vision.model : $('vision-model').value) || !$('vision-consent').checked));
   capture.textContent = active ? { starting: '取消开启', running: '停止翻译', stopping: '正在定稿…' }[active.phase] : image ? '开始画面翻译' : '开始翻译';
   renderCaptions();
@@ -201,7 +213,7 @@ capture.onclick = async () => {
     else await startAudio(session);
     if (active !== session) return;
     session.phase = 'running';
-    status(session.mode === 'image' ? '正在识别画面' : '正在监听', true);
+    status(session.mode === 'image' ? '正在识别画面' : session.local && settings.model === CLOUD_ASR ? '正在监听 · 千问云端' : '正在监听', true);
     renderControls();
     if (session.mode === 'image') void scanFrames(session);
     if (navigator.wakeLock) {
@@ -328,16 +340,23 @@ function connectAudioInput(session, context, stream) {
 
 async function startLocalAudio(session) {
   const source = $('source').value;
-  status('正在加载语音模型');
-  session.loadingModel = true;
-  const info = await localAsr.load(session.settings, ({ status: step, progress }) => {
+  const cloud = session.settings.model === CLOUD_ASR;
+  if (cloud) {
+    localAsr.dispose();
+  } else {
+    status('正在加载语音模型');
+    session.loadingModel = true;
+    const info = await localAsr.load(session.settings, ({ status: step, progress }) => {
+      if (active !== session) return;
+      if (step === 'progress_total' && Number.isFinite(progress)) status(`正在下载语音模型 ${Math.round(progress)}%`);
+      if (step === 'fallback') status('正在切换至 WASM');
+    }).catch(error => {
+      throw new Error(error.message + ' 可在推理设置选择千问云端免下载识别。');
+    });
+    session.loadingModel = false;
     if (active !== session) return;
-    if (step === 'progress_total' && Number.isFinite(progress)) status(`正在下载语音模型 ${Math.round(progress)}%`);
-    if (step === 'fallback') status('正在切换至 WASM');
-  });
-  session.loadingModel = false;
-  if (active !== session) return;
-  $('feedback').textContent = `语音识别运行在 ${info.device === 'webgpu' ? 'WebGPU' : 'WASM'}。`;
+    $('feedback').textContent = `语音识别运行在 ${info.device === 'webgpu' ? 'WebGPU' : 'WASM'}。`;
+  }
   const fast = $('profile').value === 'fast';
   session.finalWork = Promise.resolve();
   session.pendingFinals = 0;
@@ -350,14 +369,15 @@ async function startLocalAudio(session) {
     onSegment: (samples, { state }) => {
       const segmentId = id;
       const cutAt = performance.now();
-      if (state === 'draft' && (fast || draftInFlight || session.pendingFinals)) return;
+      if (state === 'draft' && (cloud || fast || draftInFlight || session.pendingFinals)) return;
       if (state === 'draft') draftInFlight = true;
       else if (++session.pendingFinals > 8) {
-        stop(session, '处理速度低于采集速度', '可以切换到 Whisper tiny 后重新开始。');
+        stop(session, '处理速度低于采集速度', cloud ? '请检查网络或切换完整句模式。' : '可以切换到 Whisper tiny 后重新开始。');
         return;
       }
       const transcription = session.asrWork.then(async () => {
         if (active !== session) return;
+        if (cloud) return cloudTranscribe(session.settings, samples, source, session.abort.signal);
         session.asrBusy = true;
         try { return await localAsr.transcribe(samples, source === 'auto' ? undefined : source); }
         finally { session.asrBusy = false; }
@@ -380,7 +400,7 @@ async function startLocalAudio(session) {
           renderCaptions();
           return;
         }
-        const lang = source === 'auto' ? detectSource(result.text) : source;
+        const lang = source === 'auto' ? (result.language || detectSource(result.text)) : source;
         let item = { src: result.text, tgt: result.text, lang: `${lang}->${targetFor(lang)}`, engine: 'none' };
         try {
           item = await localTranslation(session.settings, result.text, lang, session.abort.signal);
