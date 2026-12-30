@@ -22,6 +22,7 @@ let active = null;
 let latencyTotal = 0;
 let latencyCount = 0;
 let latencyLast = 0;
+const tokenTotals = { input: 0, output: 0, estimated: false, missingImageInputs: 0 };
 let settings = loadSettings();
 let backendModels = { text: 0, vision: 0 };
 let backendError = '';
@@ -69,10 +70,22 @@ $('test-api').onclick = async () => {
   if (!hasMt(settings)) { $('engine-feedback').textContent = configureMt; return; }
   $('test-api').disabled = true;
   $('engine-feedback').textContent = '正在测试…';
-  try { $('engine-feedback').textContent = `连接成功 · ${await testMt(settings)}`; }
+  try { $('engine-feedback').textContent = `连接成功 · ${await testMt(settings, recordTokenUsage)}`; }
   catch (error) { $('engine-feedback').textContent = error.message; }
   finally { $('test-api').disabled = false; }
 };
+
+function recordTokenUsage({ input, output, estimated }) {
+  tokenTotals.input += input ?? 0;
+  tokenTotals.output += output;
+  tokenTotals.estimated ||= estimated;
+  if (input === null) tokenTotals.missingImageInputs++;
+  const inputCount = tokenTotals.input.toLocaleString();
+  const outputCount = tokenTotals.output.toLocaleString();
+  const estimatedLabel = tokenTotals.estimated ? ' · 含估算' : '';
+  const missing = tokenTotals.missingImageInputs ? ` · ${tokenTotals.missingImageInputs} 次图片请求缺输入用量` : '';
+  $('token-usage').textContent = `本页翻译 Token · 输入 ${inputCount} · 输出 ${outputCount}${estimatedLabel}${missing}`;
+}
 
 function status(text, live = false) {
   $('status-text').textContent = text;
@@ -95,6 +108,7 @@ function renderControls() {
   $('source').disabled = Boolean(active);
   for (const id of ['profile', 'input', 'camera', 'audio-model', 'vision-model', 'vision-consent']) $(id).disabled = Boolean(active);
   const local = browserMode();
+  $('token-usage').hidden = !local;
   $('audio-model-label').hidden = $('text-model-label').hidden = local || backendModels.text < 2;
   $('vision-model-label').hidden = local || !backendModels.vision;
   $('audio-model-hint').hidden = local || $('audio-model').value === 'local';
@@ -386,7 +400,7 @@ async function startLocalAudio(session) {
 async function localTranslation(config, text, source, signal) {
   const lang = source === 'auto' ? detectSource(text) : source;
   const target = targetFor(lang);
-  const tgt = await translateText(config, { text, source: lang, target, signal });
+  const tgt = await translateText(config, { text, source: lang, target, signal, onUsage: recordTokenUsage });
   return { src: text, tgt, lang: `${lang}->${target}`, engine: 'cloud', model_id: config.mt.model };
 }
 
@@ -462,7 +476,7 @@ async function scanFrames(session) {
     const target = source === 'zh' ? 'en' : 'zh';
     const signal = session.abort.signal;
     const payload = session.local
-      ? await translateImage(session.settings, { dataUrl, source, target, signal })
+      ? await translateImage(session.settings, { dataUrl, source, target, signal, onUsage: recordTokenUsage })
       : await request('/api/vision', { image: dataUrl, source, target, model_id: $('vision-model').value }, signal);
     if (active !== session) return;
     session.lastRegions = payload.regions;
