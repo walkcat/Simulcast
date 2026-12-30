@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#111521">
+  <title>SimulCast · 同声翻译</title>
+  <link rel="stylesheet" href="/static/studio.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell top-inner">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">≈</span>SimulCast</a>
+      <nav aria-label="工作区"><a href="#settings">字幕设置</a><a href="#history">翻译记录</a></nav>
+    </div>
+  </header>
+  <main class="shell">
+    <header class="intro">
+      <h1>实时翻译</h1>
+      <p>聆听现场声音，或用摄像头翻译眼前的文字。</p>
+    </header>
+    <div class="workspace">
+      <section class="studio" aria-label="翻译工作区">
+        <div class="toolbar">
+          <div class="tabs" role="tablist" aria-label="翻译模式">
+            <button id="audio-tab" type="button" role="tab" aria-selected="true" aria-controls="mode-panel" data-mode="audio">声音翻译</button>
+            <button id="image-tab" type="button" role="tab" aria-selected="false" aria-controls="mode-panel" data-mode="image" tabindex="-1">画面文字</button>
+          </div>
+          <div class="language">
+            <select id="source" aria-label="原文语言">
+              <option value="auto">自动检测</option><option value="en">英语</option><option value="zh">简体中文</option><option value="ja">日语</option><option value="ko">韩语</option>
+            </select>
+            <span aria-hidden="true">→</span><output id="target" aria-label="译文语言">中文 / 英文</output>
+          </div>
+        </div>
+        <div id="mode-panel" role="tabpanel" aria-labelledby="audio-tab">
+          <div class="stage" id="stage">
+            <video id="video" playsinline muted hidden></video>
+            <div id="regions" class="regions" aria-label="原位译文"></div>
+            <div class="stage-hud">
+              <span id="status" class="status" role="status"><span class="dot" aria-hidden="true"></span><span id="status-text">等待开启</span></span>
+              <button id="fullscreen" class="ghost mini" type="button">全屏</button>
+            </div>
+            <div class="idle" id="idle">
+              <div class="signal" id="signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              <h2 id="stage-title">声音字幕</h2>
+              <p id="stage-hint">开启麦克风后，译文会显示在这里。</p>
+            </div>
+            <div id="captions" class="captions" aria-live="off"></div>
+          </div>
+          <div class="controls" id="audio-controls">
+            <div class="settings-line">
+              <label>分段方式<select id="profile"><option value="fast">快速字幕</option><option value="sentence">完整句优先</option></select></label>
+              <label>音频来源<select id="input"><option value="mic">麦克风</option><option value="system">共享系统声音</option></select></label>
+              <label class="check camera-option"><input id="camera" type="checkbox">摄像预览</label>
+            </div>
+            <p id="profile-hint" class="hint">停顿约 0.4 秒提交，连续说话约 2.5 秒切段。</p>
+            <label class="check" id="cloud-label" hidden><input id="cloud" type="checkbox">允许将识别文本发送给已配置的云端翻译模型</label>
+          </div>
+          <div class="controls" id="image-controls" hidden>
+            <p class="hint" id="vision-hint">正在检查视觉模型配置。</p>
+            <label class="check"><input id="vision-consent" type="checkbox">同意在运行时将摄像画面发送给已配置的视觉模型</label>
+          </div>
+          <div class="action-row">
+            <p id="feedback" class="hint" role="status"></p>
+            <button id="capture" class="primary" type="button">开始翻译</button>
+          </div>
+        </div>
+      </section>
+      <aside class="history" id="history">
+        <div class="section-header"><h2>翻译记录</h2><button id="copy" type="button" class="ghost mini" disabled>复制全部</button></div>
+        <p id="history-empty" class="empty">完成的译文会按顺序出现在这里。</p>
+        <ol id="entries" class="entries" aria-live="polite"></ol>
+        <p id="copy-status" class="hint copy-status" role="status"></p>
+      </aside>
+      <section class="panel" id="settings">
+        <div class="section-header"><h2>字幕设置</h2><a class="ghost mini" href="/subs" target="_blank" rel="noopener">独立字幕窗 ↗</a></div>
+        <div class="caption-settings">
+          <label class="check"><input id="show-source" type="checkbox" checked>显示原文</label>
+          <label class="check"><input id="show-previous" type="checkbox">显示上一段</label>
+          <label for="size">字幕字号 <output id="size-value">30</output> px</label>
+          <input type="range" id="size" min="18" max="50" value="30">
+        </div>
+        <details><summary>本次声音翻译耗时</summary><p id="metrics" class="hint">收到定稿后显示 VAD 切段到译文到达后端的耗时。</p></details>
+      </section>
+      <section class="panel" aria-labelledby="text-title">
+        <div class="section-header"><h2 id="text-title">文字翻译</h2></div>
+        <form id="text-form">
+          <textarea id="text-input" required maxlength="3000" aria-label="待翻译文字" placeholder="输入要翻译的原文"></textarea>
+          <div class="text-actions"><label class="check" id="text-cloud-label" hidden><input id="text-cloud" type="checkbox">使用云端翻译</label><button class="ghost" id="translate" type="submit">翻译文字</button></div>
+          <p id="text-result" role="status" hidden></p>
+        </form>
+      </section>
+    </div>
+  </main>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

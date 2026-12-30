@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>字幕查看</title>
+<style>
+  html,body{margin:0;background:#111;color:#fff;font-family:system-ui,"Noto Sans SC",sans-serif}
+  #subs{display:flex;flex-direction:column;gap:8px;padding:16px}
+  .row{padding:12px 16px;border-radius:10px;background:#1e1e1e;font-size:22px;line-height:1.3}
+  .row.draft{opacity:.55}
+  .src{font-size:13px;color:#9aa;margin-bottom:4px}
+</style>
+</head>
+<body>
+<div id="subs"></div>
+<script type="module">
+import { backendConfigured, socketUrl } from '/static/backend.js';
+const box = document.getElementById('subs'), rows = new Map();
+if (!backendConfigured) box.textContent = '尚未配置推理后端。';
+else {
+  const ws = new WebSocket(socketUrl('/ws?monitor=1'));
+  ws.onerror = () => { if (!rows.size) box.textContent = '无法连接字幕服务。'; };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data); if (m.type !== 'subtitle') return;
+    let el = rows.get(m.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.innerHTML = '<div class="src"></div><div class="tgt"></div>';
+      box.appendChild(el); rows.set(m.id, el);
+      while (rows.size > 30) { const [k, v] = rows.entries().next().value; v.remove(); rows.delete(k); }
+    }
+    el.className = 'row ' + m.state;
+    el.querySelector('.src').textContent = m.src;
+    el.querySelector('.tgt').textContent = m.tgt;
+  };
+}
+</script>
+</body>
+</html>

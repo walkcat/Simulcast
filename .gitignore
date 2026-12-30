@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+certs/
+*.pyc
+*.log
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+dist/
+.wrangler/
