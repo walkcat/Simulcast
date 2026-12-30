@@ -116,6 +116,9 @@ function renderControls() {
   $('source').disabled = Boolean(active);
   for (const id of ['profile', 'input', 'camera', 'audio-model', 'vision-model', 'vision-consent']) $(id).disabled = Boolean(active);
   const local = browserMode();
+  $('profile-hint').textContent = $('profile').value === 'fast'
+    ? (local ? '连续说话约 1 秒先识别并翻译草稿，约 2.5 秒切段。停顿约 0.4 秒定稿。' : '停顿约 0.4 秒提交，连续说话约 2.5 秒切段。')
+    : '停顿约 0.75 秒提交，连续说话按引擎的最大窗口切段。';
   const cloud = local && !image && settings.model === CLOUD_ASR;
   $('cloud-warning').hidden = !cloud;
   const asrError = cloud ? (asrKey(settings) ? '' : '请在推理设置填写百炼语音 Key。')
@@ -164,11 +167,7 @@ for (const tab of tabs) {
 }
 $('source').onchange = $('audio-model').onchange = renderControls;
 $('vision-consent').onchange = renderControls;
-$('profile').onchange = () => {
-  $('profile-hint').textContent = $('profile').value === 'fast'
-    ? '停顿约 0.4 秒提交，连续说话约 2.5 秒切段。'
-    : '停顿约 0.75 秒提交，连续说话按引擎的最大窗口切段。';
-};
+$('profile').onchange = renderControls;
 for (const id of ['show-source', 'show-previous']) $(id).onchange = renderCaptions;
 $('size').oninput = () => {
   const size = $('size').value;
@@ -326,7 +325,12 @@ function connectAudioInput(session, context, stream) {
     }
     let energy = 0;
     for (const sample of samples) energy += sample * sample;
-    const level = Math.max(.5, Math.min(1.1, Math.sqrt(energy / samples.length) * 6));
+    const rms = Math.sqrt(energy / samples.length);
+    const level = Math.max(.05, Math.min(1.1, rms * 12));
+    if (segmenter && !session.heardSpeech && !session.inputChecked && context.currentTime > 4) {
+      session.inputChecked = true;
+      status('尚未检测到说话，请靠近麦克风或检查音频来源', true);
+    }
     $('signal').style.transform = `scaleY(${level})`;
     resample(samples, (buffer) => {
       if (socket) socket.send(buffer);
@@ -361,49 +365,87 @@ async function startLocalAudio(session) {
   session.finalWork = Promise.resolve();
   session.pendingFinals = 0;
   session.asrWork = Promise.resolve();
-  let id;
+  let segment;
   let draftInFlight = false;
+  const language = result => source === 'auto' ? (result.language || detectSource(result.text)) : source;
+  const show = (part, text, tgt, engine) => {
+    if (active !== session || part.done) return;
+    const current = drafts.get(part.id);
+    if (current?.engine === 'cloud' && current.tgt.startsWith(tgt)) return;
+    receiveSubtitle({ id: part.id, state: 'draft', src: text, tgt, engine });
+  };
   session.segmenter = new Segmenter({
     hangMs: fast ? 400 : 760, maxS: fast ? 2.5 : 8,
-    onStart: () => { id = crypto.randomUUID(); },
+    draftMs: fast ? 1000 : 2200,
+    onStart: () => {
+      session.heardSpeech = true;
+      segment = { id: crypto.randomUUID(), preview: new AbortController() };
+      if (!session.pendingFinals) status('检测到说话', true);
+    },
     onSegment: (samples, { state }) => {
-      const segmentId = id;
+      const part = segment;
+      const segmentId = part.id;
       const cutAt = performance.now();
-      if (state === 'draft' && (cloud || fast || draftInFlight || session.pendingFinals)) return;
-      if (state === 'draft') draftInFlight = true;
+      const preview = state === 'draft';
+      if (preview && ((cloud && !fast) || (fast && part.sent) || draftInFlight || session.pendingFinals)) return;
+      if (preview) {
+        draftInFlight = true;
+        part.sent = true;
+      }
       else if (++session.pendingFinals > 8) {
         stop(session, '处理速度低于采集速度', cloud ? '请检查网络或切换完整句模式。' : '可以切换到 Whisper tiny 后重新开始。');
         return;
       }
-      const transcription = session.asrWork.then(async () => {
-        if (active !== session) return;
-        if (cloud) return cloudTranscribe(session.settings, samples, source, session.abort.signal);
+      const signal = preview ? AbortSignal.any([session.abort.signal, part.preview.signal]) : session.abort.signal;
+      status('正在识别语音', true);
+      const transcription = (cloud && preview ? Promise.resolve() : session.asrWork).then(async () => {
+        if (active !== session || signal.aborted) return;
+        if (cloud) return cloudTranscribe(session.settings, samples, source, signal);
         session.asrBusy = true;
         try { return await localAsr.transcribe(samples, source === 'auto' ? undefined : source); }
         finally { session.asrBusy = false; }
       });
-      session.asrWork = transcription.catch(() => {});
-      if (state === 'draft') {
-        void transcription.then((result) => {
-          if (active === session && id === segmentId && result?.text) {
-            receiveSubtitle({ id: segmentId, state, src: result.text, tgt: result.text, engine: 'none' });
+      if (!cloud || !preview) session.asrWork = transcription.catch(() => {});
+      if (preview) {
+        void transcription.then(async result => {
+          if (signal.aborted || !result?.text) return;
+          const text = result.text;
+          show(part, text, text, 'none');
+          if (!fast) return;
+          status('正在翻译草稿', true);
+          const update = tgt => { if (!signal.aborted) show(part, text, tgt, 'cloud'); };
+          const item = await localTranslation(session.settings, text, language(result), signal, update);
+          if (!signal.aborted) {
+            part.translated = item;
+            update(item.tgt);
           }
-        }).catch(() => {}).finally(() => { draftInFlight = false; });
+        }).catch(error => {
+          if (!signal.aborted) $('feedback').textContent = '草稿暂不可用 · ' + error.message;
+        }).finally(() => { draftInFlight = false; });
         return;
       }
+      transcription.catch(() => {});
       session.finalWork = session.finalWork.then(async () => {
         const result = await transcription;
         if (active !== session) return;
+        part.preview.abort();
         if (!result?.text) {
+          part.done = true;
+          status('未识别到文字，继续监听', true);
           drafts.delete(segmentId);
           channel?.postMessage({ type: 'clear-draft', id: segmentId });
           renderCaptions();
           return;
         }
-        const lang = source === 'auto' ? (result.language || detectSource(result.text)) : source;
+        const lang = language(result);
+        status('正在翻译定稿', true);
+        if (!drafts.has(segmentId)) show(part, result.text, result.text, 'none');
         let item = { src: result.text, tgt: result.text, lang: `${lang}->${targetFor(lang)}`, engine: 'none' };
         try {
-          item = await localTranslation(session.settings, result.text, lang, session.abort.signal);
+          item = part.translated?.src === result.text && part.translated.lang === item.lang
+            ? part.translated : await localTranslation(session.settings, result.text, lang, session.abort.signal,
+              tgt => show(part, result.text, tgt, 'cloud'));
+          if (active !== session) return;
           session.translationError = '';
           $('feedback').textContent = '';
         } catch (error) {
@@ -411,16 +453,18 @@ async function startLocalAudio(session) {
           session.translationError = error.message;
           $('feedback').textContent = error.message;
         }
+        part.done = true;
+        if (active === session) status(session.pendingFinals > 1 ? '正在识别语音' : '正在监听', true);
         if (active === session) receiveSubtitle({ ...item, id: segmentId, state: 'committed', latency_ms: Math.round(performance.now() - cutAt) });
       }).catch((error) => stop(session, '识别失败', error.message)).finally(() => { session.pendingFinals--; });
     },
   });
 }
 
-async function localTranslation(config, text, source, signal) {
+async function localTranslation(config, text, source, signal, onPartial) {
   const lang = source === 'auto' ? detectSource(text) : source;
   const target = targetFor(lang);
-  const tgt = await translateText(config, { text, source: lang, target, signal, onUsage: recordTokenUsage });
+  const tgt = await translateText(config, { text, source: lang, target, signal, onPartial, onUsage: recordTokenUsage });
   return { src: text, tgt, lang: `${lang}->${target}`, engine: 'cloud', model_id: config.mt.model };
 }
 
